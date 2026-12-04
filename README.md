@@ -1,0 +1,48 @@
+# filament-label
+
+Make a spool label in your browser: type the filament details, preview the
+raised text in 3D, and download a ready-to-slice 3MF.
+
+**Try it: <https://label.print.kuhn.cloud>**
+
+## How it works
+
+The tab is generated in the page, nothing to download first:
+
+1. Fill in the label text: Type, Color and Brand.
+2. Adjust text height and size, choose your slicer and colour method, and
+   check the 3D preview.
+3. Click **Download 3MF**.
+
+The tab is 60 × 70 × 3.2 mm. It has a label plate, a hook plate with a slot for the box lid (4.6 mm
+entrance, then 3.8 mm at mid-thickness with chamfers to 8.2 mm on both faces),
+and a print-in-place double hinge between them (short pins from the pocket walls of
+each plate, two solid links with a blind hole at each end). The 3MF holds the label, hook,
+links and text as separate objects, so the text can get its own filament.
+Text is set in Arimo Bold; the color line is a bit smaller than the type, and the brand smaller still. The design is not yet test-printed.
+
+## Privacy
+
+Everything runs client-side. Your text stays in the browser. The
+page only fetches its libraries (three.js, JSZip, opentype.js) and the Arimo
+font from public CDNs.
+
+## Run locally
+
+It is a single static file: open `index.html`, or serve the folder with any
+web server, for example `python3 -m http.server`.
+
+## Releases and deployment
+
+Publishing a GitHub release runs `.github/workflows/release.yml`, which attaches
+`index.html` and `index.html.sha256` to it. The infrastructure repo downloads
+that asset for a pinned version and verifies the checksum, so a release only
+goes live at label.print.kuhn.cloud when the pin is bumped.
+
+```bash
+gh release create v0.1.2 --generate-notes
+```
+
+## License
+
+[MIT](LICENSE).

@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Filament label generator</title>
+<style>
+  :root { color-scheme: light; font-family: system-ui, sans-serif; }
+  body { margin: 0; display: grid; grid-template-columns: 340px 1fr; height: 100vh; background: #fff; }
+  [hidden] { display: none !important; }
+  fieldset.exp { border: 1px solid #ddd; border-radius: 8px; margin: 12px 0 0; padding: 4px 10px 10px; }
+  select { width: 100%; padding: 8px; font-size: .9rem; border: 1px solid #ccc; border-radius: 6px; background: #fff; color: #222; }
+  input[type=color] { width: 100%; height: 36px; padding: 2px; border: 1px solid #ccc; border-radius: 6px; background: #fff; }
+  .hint { font-size: .78rem; opacity: .75; margin-top: 8px; line-height: 1.4; }
+  .foot { font-size: .78rem; opacity: .75; line-height: 1.5; margin-top: 16px; }
+  form { padding: 20px; overflow: auto; border-right: 1px solid #ddd; background: #fafafa; color: #222; }
+  h1 { font-size: 1.1rem; margin: 0 0 12px; }
+  label { display: block; margin: 10px 0 2px; font-size: .85rem; }
+  input[type=text], input[type=number] { width: 100%; box-sizing: border-box; padding: 8px; font-size: 1rem; border: 1px solid #ccc; border-radius: 6px; background: #fff; color: #222; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  button { margin: 8px 6px 0 0; padding: 8px 12px; font-size: .95rem; cursor: pointer; background: #2b6cb0; color: #fff; border: 0; border-radius: 6px; }
+  button:disabled { opacity: .4; cursor: default; }
+  #view { position: relative; min-width: 0; }
+  #view canvas { display: block; width: 100%; height: 100%; }
+  #msg { position: absolute; left: 10px; bottom: 8px; font-size: .8rem; opacity: .7; }
+</style>
+</head>
+<body>
+<form id="form" autocomplete="off">
+  <h1>Filament label</h1>
+  <label>Type <input type="text" id="l1" value="PETG"></label>
+  <label>Color <input type="text" id="l2" value="White"></label>
+  <label>Brand <input type="text" id="l3" value="Sunlu"></label>
+  <div class="row">
+    <label>Text height (mm) <input type="number" id="th" value="0.8" min="0.2" step="0.2"></label>
+    <label>Text size % <input type="number" id="scale" value="100" min="50" max="130" step="5"></label>
+  </div>
+  <fieldset class="exp">
+    <legend>Export for</legend>
+    <label>Slicer
+      <select id="slicer">
+        <option value="generic">Generic 3MF (text = own object)</option>
+        <option value="prusa">PrusaSlicer (one object, two parts)</option>
+      </select>
+    </label>
+    <div id="prusaopts" hidden>
+      <label>Colour method
+        <select id="method">
+          <option value="manual">Manual colour change (single extruder, e.g. Core One+)</option>
+          <option value="tool">Multi-tool (MMU3 / INDX): text on extruder 2</option>
+        </select>
+      </label>
+      <div class="row">
+        <label>Layer height (mm) <input type="number" id="lh" value="0.2" min="0.05" step="0.05"></label>
+        <label id="colorbox">Text colour <input type="color" id="tcol" value="#202020"></label>
+      </div>
+      <div class="hint">Untested in the slicer: open the file and check that the colour change or the extruder assignment shows up. The colour change is placed on the first layer above the label (3.2 mm + layer height).</div>
+    </div>
+  </fieldset>
+  <button type="button" id="dl3mf">Download 3MF</button>
+  <div id="dlmsg" style="font-size:.85rem;margin-top:6px;opacity:.85"></div>
+  <p class="foot">Related on MakerWorld:
+    <a href="https://makerworld.com/de/models/3305070-main-cave-tub-label-clip-redesigned#profileId-3751523" target="_blank" rel="noopener">Main Cave tub label clip (redesigned)</a>,
+    <a href="https://makerworld.com/de/models/3367062-main-cave-hook-tub-jig#profileId-3829099" target="_blank" rel="noopener">Main Cave hook tub jig</a>
+  </p>
+</form>
+<div id="view"><div id="msg">Drag to rotate, scroll to zoom</div></div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+  "jszip": "https://esm.sh/jszip@3.10.1",
+  "opentype": "https://esm.sh/opentype.js@1.3.4"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import JSZip from 'jszip';
+import opentype from 'opentype';
+
+const $ = id => document.getElementById(id);
+const view = $('view');
+const num = id => parseFloat($(id).value) || 0;
+
+// Text area on the label plate (mm): x 0..60, y 0..LABEL_H, top face at z = 3.2.
+const LABEL = { x0: 3, x1: 57, y0: 3, y1: 58, top: 3.2 };
+const LABEL_H = 46.12;                             // label plate height for three lines; whole tab 60 x 70 mm
+let plateH = 88;                                   // plate height, from the built model (LABEL.y1 follows)
+
+// --- scene ---
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+view.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf2f2f4);
+const camera = new THREE.PerspectiveCamera(30, 1, 1, 1000);
+const controls = new OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x666666, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.5);
+sun.position.set(30, -40, 80);
+scene.add(sun);
+function fitCamera() {
+  const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const c = plateH / 2;
+  const d = 1.2 * Math.max(c / t, 30 / (t * camera.aspect));
+  camera.position.set(30, c - d * 0.1, d * 0.99);
+  controls.target.set(30, c, 1.6);
+}
+function resize() {
+  const { clientWidth: w, clientHeight: h } = view;
+  if (!w || !h) return;
+  renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); fitCamera();
+}
+addEventListener('resize', resize);
+resize();
+(function loop() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
+
+// --- state ---
+let font = null;
+let zipBytes = null;       // base 3mf bytes
+let modelObjs = null;     // parsed objects of the base model
+let modelXml = null;       // base 3D/3dmodel.model text
+let baseMesh = null, textMesh = null;
+
+// --- loading ---
+function parseObjects(xml) {
+  const objs = [];
+  const re = /<object id="(\d+)" name="([^"]*)"[^>]*>([\s\S]*?)<\/object>/g;
+  let m;
+  while ((m = re.exec(xml))) {
+    const body = m[3], vs = [], ts = [];
+    const vre = /<vertex x="([-\d.eE+]+)" y="([-\d.eE+]+)" z="([-\d.eE+]+)"/g; let v;
+    while ((v = vre.exec(body))) vs.push(+v[1], +v[2], +v[3]);
+    const tre = /<triangle v1="(\d+)" v2="(\d+)" v3="(\d+)"/g; let t;
+    while ((t = tre.exec(body))) ts.push(+t[1], +t[2], +t[3]);
+    objs.push({ id: +m[1], name: m[2], vs, ts });
+  }
+  return objs;
+}
+
+// Wrap object XML (ids 1..n, one build item each) into a minimal single-plate 3MF.
+async function pack3mf(objectsXml, n) {
+  const items = Array.from({ length: n }, (_, i) => `<item objectid="${i + 1}"/>`).join('');
+  const model = '<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n<resources>\n'
+    + objectsXml + '</resources>\n<build>' + items + '</build>\n</model>\n';
+  const nz = new JSZip();
+  nz.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>');
+  nz.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model" Id="rel0"/></Relationships>');
+  nz.file('3D/3dmodel.model', model);
+  const bytes = await nz.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
+  return { zip: await JSZip.loadAsync(bytes), bytes };
+}
+
+// --- built-in tab: own design ---
+// Same fit as the original holder: plate 60 wide, slot as measured from the original's cross-sections.
+const OWN = {
+  w: 60, thick: 3.2, rOut: 4, rHinge: 3, rSlot: 0.8,   // corner radii: outer tab corners, corners at the hinge, slot mouth
+  // Slot (measured from the original's cross-sections): straight 4.6 mm entrance, then a symmetric hourglass:
+  // 3.8 mm at exactly mid-thickness, straight chamfers (36 degrees to the face) to 8.2 mm on both faces;
+  // rounded end, tip at 44.1 mm in the middle and ~45.2 mm on the faces.
+  slotEntry: 4.6, slotWaist: 3.8, slotChamfer: 2.2 / 1.6, rampFrom: 14.5, rampTo: 19.3, slotEnd: 44.1, slotEndLean: 0.55, slotFromTop: 7.5,
+  hook: 23.58,
+  // Double hinge printed in place: each plate has two pockets at its edge with a short pin from each pocket wall;
+  // two solid links carry a blind hole at each end around both plates' pins, so each plate turns about its own
+  // pin axis (the tab can wrap over the lid edge).
+  // Rods and link cavities are hexagons with 45 degree faces, so they print without supports.
+  links: [[12.15, 25.15], [34.85, 47.85]],   // link x ranges (13 mm wide)
+  rodW: 1.05, rodH: 0.9,  // rod half-width / half-height: 2.1 x 1.8 mm, like the original's rods
+  rodGap: 3.9,        // distance between the two rod axes
+  clear: 0.3,         // clearance between rod and link, normal to every face
+  linkWall: 0.5,      // link side wall, measured horizontally at mid-height
+  pocketClear: 0.4,   // clearance between link and pocket (along x and at the pocket bottom)
+  pinIn: 1.0,         // the rods are short pins from the pocket walls, reaching this far into the link ends
+  holeDepth: 1.35,    // blind hole in each link end; the rest of the link is solid
+  rodInset: 1.8,      // rod axis below the label plate's top edge / above the hook plate's bottom edge
+};
+
+function roundedRectShape(x0, y0, x1, y1, r) {
+  const sh = new THREE.Shape();
+  sh.moveTo(x0 + r, y0); sh.lineTo(x1 - r, y0); sh.absarc(x1 - r, y0 + r, r, -Math.PI / 2, 0);
+  sh.lineTo(x1, y1 - r); sh.absarc(x1 - r, y1 - r, r, 0, Math.PI / 2);
+  sh.lineTo(x0 + r, y1); sh.absarc(x0 + r, y1 - r, r, Math.PI / 2, Math.PI);
+  sh.lineTo(x0, y0 + r); sh.absarc(x0 + r, y0 + r, r, Math.PI, Math.PI * 1.5);
+  return sh;
+}
+
+function arcPts(cx, cy, r, a0, a1, n) {
+  const out = [];
+  for (let i = 0; i <= n; i++) { const a = a0 + (a1 - a0) * i / n; out.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); }
+  return out;
+}
+
+// Outline of the hook plate at height z (counter-clockwise). The slot half-width depends on z, but the point
+// count does not, so consecutive levels can be joined into walls.
+function hookOutline(x0, y0, x1, y1, o, z, notches = []) {
+  const r = o.rOut, rh = o.rHinge, rs = o.rSlot, he = o.slotEntry / 2, yc = y1 - o.slotFromTop;
+  const hw = o.slotWaist / 2 + o.slotChamfer * Math.abs(z - o.thick / 2);
+  const tip = o.slotEnd + o.slotEndLean * (hw - o.slotWaist / 2), xc = tip - hw;
+  const P = [];
+  P.push(...arcPts(x1 - rh, y0 + rh, rh, -Math.PI / 2, 0, 6));
+  P.push(...arcPts(x1 - r, y1 - r, r, 0, Math.PI / 2, 6));
+  P.push(...arcPts(x0 + r, y1 - r, r, Math.PI / 2, Math.PI, 6));
+  // entrance -> hourglass: eased so the transition is a smooth curve, sampled finely to avoid creases
+  const ramp = [];
+  for (let i = 0; i <= 12; i++) {
+    const t = i / 12, e = Math.sin(t * Math.PI / 2);
+    ramp.push([x0 + o.rampFrom + (o.rampTo - o.rampFrom) * t, he + (hw - he) * e]);
+  }
+  P.push(...arcPts(x0 + rs, yc + he + rs, rs, Math.PI, Math.PI * 1.5, 4), ...ramp.map(([x, h]) => [x, yc + h]), [xc, yc + hw]);
+  P.push(...arcPts(xc, yc, hw, Math.PI / 2, -Math.PI / 2, 16).slice(1, -1));
+  P.push([xc, yc - hw], ...ramp.slice().reverse().map(([x, h]) => [x, yc - h]), ...arcPts(x0 + rs, yc - he - rs, rs, Math.PI / 2, Math.PI, 4));
+  P.push(...arcPts(x0 + rh, y0 + rh, rh, Math.PI, Math.PI * 1.5, 6));
+  for (const [xa, xb, d] of notches) P.push([xa, y0], [xa, y0 + d], [xb, y0 + d], [xb, y0]);   // pockets
+  return P;
+}
+
+// Indexed triangle soup that several closed shells (plate, knuckles, pins) are appended to.
+class MeshAcc {
+  constructor() { this.v = []; this.t = []; }
+  vert(x, y, z) { this.v.push([x, y, z]); return this.v.length - 1; }
+  tri(a, b, c) { if (a !== b && b !== c && a !== c) this.t.push([a, b, c]); }
+  // Triangulate a flat polygon (loops[0] outer, the rest holes) given vertex indices idx (flattened loops).
+  // up = true: the cap faces the positive side of the polygon's counter-clockwise normal.
+  cap(loops, idx, up) {
+    const flat = loops.flat(), pts = flat.map(([a, b]) => new THREE.Vector2(a, b));
+    const outer = pts.slice(0, loops[0].length), holes = [];
+    let off = loops[0].length;
+    for (const h of loops.slice(1)) { holes.push(pts.slice(off, off + h.length)); off += h.length; }
+    for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(outer, holes)) {
+      const area = (pts[b].x - pts[a].x) * (pts[c].y - pts[a].y) - (pts[b].y - pts[a].y) * (pts[c].x - pts[a].x);
+      (area > 0) === up ? this.tri(idx[a], idx[b], idx[c]) : this.tri(idx[a], idx[c], idx[b]);
+    }
+  }
+  // Extrude loops given in (y, z) along x (outer loop counter-clockwise, hole clockwise).
+  prismX(outer, hole, x0, x1) {
+    const loops = hole ? [outer, hole] : [outer];
+    const a = [], b = [];
+    for (const loop of loops) {
+      const la = loop.map(([y, z]) => this.vert(x0, y, z)), lb = loop.map(([y, z]) => this.vert(x1, y, z)), n = loop.length;
+      for (let i = 0; i < n; i++) { const j = (i + 1) % n; this.tri(la[i], la[j], lb[j]); this.tri(la[i], lb[j], lb[i]); }
+      a.push(...la); b.push(...lb);
+    }
+    this.cap(loops, a, false);    // x0 end faces -x
+    this.cap(loops, b, true);     // x1 end faces +x
+  }
+  // Link: solid prism along x with a blind hole of depth d at each end (outer counter-clockwise, hole clockwise).
+  linkX(outer, hole, x0, x1, d) {
+    const ring = (loop, x) => loop.map(([y, z]) => this.vert(x, y, z));
+    const walls = (a, b) => { const n = a.length; for (let i = 0; i < n; i++) { const j = (i + 1) % n; this.tri(a[i], a[j], b[j]); this.tri(a[i], b[j], b[i]); } };
+    const o0 = ring(outer, x0), o1 = ring(outer, x1);
+    const h0 = ring(hole, x0), h0d = ring(hole, x0 + d), h1d = ring(hole, x1 - d), h1 = ring(hole, x1);
+    walls(o0, o1); walls(h0, h0d); walls(h1d, h1);
+    this.cap([outer, hole], [...o0, ...h0], false);              // end faces
+    this.cap([outer, hole], [...o1, ...h1], true);
+    const holeCcw = hole.slice().reverse();
+    this.cap([holeCcw], h0d.slice().reverse(), false);             // hole bottoms face back into the holes
+    this.cap([holeCcw], h1d.slice().reverse(), true);
+  }
+  // Flat plate from one outline per level (z = zs[k]): walls between levels, caps top and bottom.
+  plate(levels, zs) {
+    const M = levels[0].length, base = this.v.length;
+    levels.forEach((P, k) => P.forEach(([x, y]) => this.vert(x, y, zs[k])));
+    for (let k = 0; k < zs.length - 1; k++) for (let i = 0; i < M; i++) {
+      const j = (i + 1) % M, a = base + k * M + i, b = base + k * M + j, c = base + (k + 1) * M + j, d = base + (k + 1) * M + i;
+      this.tri(a, b, c); this.tri(a, c, d);
+    }
+    const ids = k => levels[k].map((_, i) => base + k * M + i);
+    this.cap([levels[0]], ids(0), false);
+    this.cap([levels[zs.length - 1]], ids(zs.length - 1), true);
+  }
+  xml(id, name) {
+    const vx = this.v.map(([x, y, z]) => `<vertex x="${x.toFixed(5)}" y="${y.toFixed(5)}" z="${z.toFixed(5)}"/>\n`).join('');
+    const tr = this.t.map(([a, b, c]) => `<triangle v1="${a}" v2="${b}" v3="${c}"/>\n`).join('');
+    return `<object id="${id}" name="${name}" type="model"><mesh><vertices>\n${vx}</vertices><triangles>\n${tr}</triangles></mesh></object>\n`;
+  }
+}
+
+function roundedRectOutline(x0, y0, x1, y1, r) {
+  return [...arcPts(x1 - r, y0 + r, r, -Math.PI / 2, 0, 6), ...arcPts(x1 - r, y1 - r, r, 0, Math.PI / 2, 6),
+          ...arcPts(x0 + r, y1 - r, r, Math.PI / 2, Math.PI, 6), ...arcPts(x0 + r, y0 + r, r, Math.PI, Math.PI * 1.5, 6)];
+}
+
+async function buildOwnBase(swatchH) {
+  const o = OWN, zc = o.thick / 2;
+  const yA = swatchH - o.rodInset, yB = yA + o.rodGap;                 // rod axes: label plate, hook plate
+  const yHook = yB - o.rodInset;                                       // bottom edge of the hook plate
+  // hexagon around rod axes y0..y1 (y0 = y1 for a single rod): half-width w at mid-height, half-height h, 45 degree faces
+  const hex = (y0, y1, w, h) => [[y0 - (w - h), zc - h], [y1 + (w - h), zc - h], [y1 + w, zc],
+                                 [y1 + (w - h), zc + h], [y0 - (w - h), zc + h], [y0 - w, zc]];
+  const cw = o.rodW + o.clear * Math.SQRT2, ch = o.rodH + o.clear;    // cavity: clearance normal to the 45 degree faces
+  const outR = cw + o.linkWall;
+  const linkOuter = hex(yA, yB, outR, zc), linkInner = hex(yA, yB, cw, ch).reverse();
+  const rod = y => hex(y, y, o.rodW, o.rodH);
+  const depth = outR + o.pocketClear + o.rodInset;                     // pocket depth from the plate edge
+  const pockets = o.links.map(([x0, x1]) => [x0 - o.pocketClear, x1 + o.pocketClear]);
+
+  // label plate with two pockets in its top edge, rods across them
+  const sw = new MeshAcc();
+  const r = o.rOut, rh = o.rHinge, S = swatchH, body = [];
+  body.push(...arcPts(o.w - r, r, r, -Math.PI / 2, 0, 6), ...arcPts(o.w - rh, S - rh, rh, 0, Math.PI / 2, 6));
+  for (const [x0, x1] of pockets.slice().reverse()) body.push([x1, S], [x1, S - depth], [x0, S - depth], [x0, S]);
+  body.push(...arcPts(rh, S - rh, rh, Math.PI / 2, Math.PI, 6), ...arcPts(r, r, r, Math.PI, Math.PI * 1.5, 6));
+  // The facing edges of both plates are rounded as arcs around their own rod axis (radius rodInset), so a plate
+  // turning about its rod keeps its edge on that circle and never reaches the other plate.
+  const zs = Array.from({ length: 13 }, (_, i) => o.thick * i / 12);
+  const arcOff = z => Math.sqrt(Math.max(0, o.rodInset ** 2 - (z - zc) ** 2));
+  sw.plate(zs.map(z => body.map(([x, y]) => [x, Math.min(y, yA + arcOff(z))])), zs);
+  for (const [x0, x1] of pockets) {                                   // a short pin from each pocket wall
+    sw.prismX(rod(yA), null, x0, x0 + o.pocketClear + o.pinIn);
+    sw.prismX(rod(yA), null, x1 - o.pocketClear - o.pinIn, x1);
+  }
+
+  // hook plate (slot on top), pockets in its bottom edge, rods across them
+  const hk = new MeshAcc();
+  hk.plate(zs.map(z => hookOutline(0, yHook, o.w, yHook + o.hook, o, z, pockets.map(([x0, x1]) => [x0, x1, depth]))
+    .map(([x, y]) => [x, Math.max(y, yB - arcOff(z))])), zs);
+  for (const [x0, x1] of pockets) {
+    hk.prismX(rod(yB), null, x0, x0 + o.pocketClear + o.pinIn);
+    hk.prismX(rod(yB), null, x1 - o.pocketClear - o.pinIn, x1);
+  }
+
+  // the two links, printed in place around both rods
+  const ln = new MeshAcc();
+  for (const [x0, x1] of o.links) ln.linkX(linkOuter, linkInner, x0, x1, o.holeDepth);
+
+  return pack3mf(sw.xml(1, 'Label_Swatch') + hk.xml(2, 'Slot_Hook') + ln.xml(3, 'Hinge_Links'), 3);
+}
+
+async function useModel(buf) {
+  const zip = await JSZip.loadAsync(buf);
+  zipBytes = buf;
+  modelXml = await zip.file('3D/3dmodel.model').async('string');
+  const objs = parseObjects(modelXml);
+  modelObjs = objs;
+  if (objs.length < 1) throw new Error('Unexpected model (found ' + objs.length + ' objects)');
+  // the text area ends 6.12 mm below the top of the label plate
+  let maxY = 0;
+  for (const o of objs) for (let i = 1; i < o.vs.length; i += 3) maxY = Math.max(maxY, o.vs[i]);
+  plateH = Math.round(maxY * 100) / 100;
+  LABEL.y1 = 58 + (plateH - 88);
+  fitCamera();
+  const geos = objs.map(o => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(o.vs, 3));
+    g.setIndex(o.ts);
+    return g.toNonIndexed();
+  });
+  if (baseMesh) { scene.remove(baseMesh); baseMesh.geometry.dispose(); }
+  const merged = mergeGeometries(geos);
+  merged.computeVertexNormals();
+  baseMesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: 0xe8dcc0 }));
+  scene.add(baseMesh);
+  rebuildText();
+}
+
+async function buildBase() {
+  try { await useModel((await buildOwnBase(LABEL_H)).bytes); }
+  catch (err) { $('dlmsg').textContent = 'Error: ' + err.message; }
+}
+
+// --- text ---
+const clean = g => { if (g.index) g = g.toNonIndexed(); for (const k of Object.keys(g.attributes)) if (k !== 'position') g.deleteAttribute(k); return g; };
+
+function textGeometry(str, size, depth) {
+  const path = font.getPath(str, 0, 0, size);
+  const sp = new THREE.ShapePath();
+  for (const c of path.commands) {
+    if (c.type === 'M') sp.moveTo(c.x, -c.y);
+    else if (c.type === 'L') sp.lineTo(c.x, -c.y);
+    else if (c.type === 'Q') sp.quadraticCurveTo(c.x1, -c.y1, c.x, -c.y);
+    else if (c.type === 'C') sp.bezierCurveTo(c.x1, -c.y1, c.x2, -c.y2, c.x, -c.y);
+  }
+  return new THREE.ExtrudeGeometry(sp.toShapes(), { depth, bevelEnabled: false, curveSegments: 8 });
+}
+
+function buildText(lines) {
+  const items = lines.filter(l => l.t.trim());
+  if (!items.length) return null;
+  const th = num('th'), user = num('scale') / 100;
+  const maxW = LABEL.x1 - LABEL.x0, cx = (LABEL.x0 + LABEL.x1) / 2, H = LABEL.y1 - LABEL.y0;
+  const pitch = 1.3;                                                // line pitch (x font size)
+  const widthAt1 = t => font.getPath(t, 0, 0, 1).getBoundingBox();
+  const w1 = t => { const b = widthAt1(t); return b.x2 - b.x1; };
+  // every line has a size relative to the first (rel); the base size is limited by the height and by the
+  // widest full-size line; a line too wide for its size shrinks on its own, and no line gets bigger than the one above
+  const maxRel = Math.max(...items.map(l => l.rel));
+  let base = Math.min(12 / maxRel, H / (pitch * items.reduce((a, l) => a + l.rel, 0)),
+    ...items.filter(l => l.rel === maxRel).map(l => maxW / (w1(l.t) * l.rel)));
+  let prev = Infinity;
+  for (const l of items) { l.size = Math.min(base * l.rel, maxW / w1(l.t), prev) * user; prev = l.size / user; }
+  // lines are stacked by cap height with the same gap between all of them (descenders hang into the gap)
+  const cap = (font.tables.os2?.sCapHeight || 0.716 * font.unitsPerEm) / font.unitsPerEm;
+  const gap = 0.4 * items[0].size;
+  const total = items.reduce((a, l) => a + l.size * cap, 0) + gap * (items.length - 1);
+  let cursor = (LABEL.y0 + LABEL.y1) / 2 + total / 2;               // block centred vertically on the label
+  const parts = [];
+  for (const l of items) {
+    const g = textGeometry(l.t, l.size, th); g.computeBoundingBox();
+    const bb = g.boundingBox, baseline = cursor - l.size * cap;    // geometry baseline is at y = 0
+    g.translate(cx - (bb.min.x + bb.max.x) / 2, baseline, LABEL.top);
+    parts.push(clean(g));
+    cursor = baseline - gap;
+  }
+  return mergeVertices(mergeGeometries(parts), 1e-4);
+}
+
+function rebuildText() {
+  if (textMesh) { scene.remove(textMesh); textMesh.geometry.dispose(); textMesh = null; }
+  if (!font || !baseMesh) return;
+  const g = buildText([
+    { t: $('l1').value, rel: 1 }, { t: $('l2').value, rel: 0.8 }, { t: $('l3').value, rel: 0.62 },   // type, colour a bit smaller, brand smallest
+  ]);
+  if (!g) return;
+  g.computeVertexNormals();
+  textMesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x111111 }));
+  scene.add(textMesh);
+}
+$('form').addEventListener('input', rebuildText);
+
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
+  : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
+
+// --- export: splice the text in as an extra object, keep the original XML untouched ---
+function textObjectXml(id, geo) {
+  const pos = geo.attributes.position, idx = geo.index.array;
+  let v = '', t = '';
+  for (let i = 0; i < pos.count; i++) v += `<vertex x="${pos.getX(i).toFixed(5)}" y="${pos.getY(i).toFixed(5)}" z="${pos.getZ(i).toFixed(5)}"/>`;
+  for (let i = 0; i < idx.length; i += 3) t += `<triangle v1="${idx[i]}" v2="${idx[i + 1]}" v3="${idx[i + 2]}"/>`;
+  return `<object id="${id}" name="Label_Text" type="model" p:UUID="${uuid()}"><mesh><vertices>${v}</vertices><triangles>${t}</triangles></mesh></object>\n\t`;
+}
+
+function saveBlob(blob, filename) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+// PrusaSlicer project-style 3MF: ONE object whose mesh holds all parts, with the parts (volumes)
+// described in Metadata/Slic3r_PE_model.config (firstid/lastid = triangle ranges), per-part extruder,
+// and optionally a colour change in Metadata/Prusa_Slicer_custom_gcode_per_print_z.xml.
+async function buildPrusa3mf() {
+  const method = $('method').value;
+  const toolMode = method === 'tool';
+  const parts = modelObjs.map(o => ({ name: o.name, vs: o.vs, ts: o.ts, extruder: 1 }));
+  const tpos = textMesh.geometry.attributes.position, tidx = textMesh.geometry.index.array;
+  const tvs = []; for (let i = 0; i < tpos.count; i++) tvs.push(tpos.getX(i), tpos.getY(i), tpos.getZ(i));
+  parts.push({ name: 'Label_Text', vs: tvs, ts: Array.from(tidx), extruder: toolMode ? 2 : 1 });
+
+  let verts = '', tris = '', vcount = 0, tcount = 0, volumes = '';
+  const ident = '1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1';
+  for (const p of parts) {
+    const first = tcount;
+    for (let i = 0; i < p.vs.length; i += 3) verts += `<vertex x="${(+p.vs[i]).toFixed(5)}" y="${(+p.vs[i + 1]).toFixed(5)}" z="${(+p.vs[i + 2]).toFixed(5)}"/>`;
+    for (let i = 0; i < p.ts.length; i += 3) tris += `<triangle v1="${p.ts[i] + vcount}" v2="${p.ts[i + 1] + vcount}" v3="${p.ts[i + 2] + vcount}"/>`;
+    vcount += p.vs.length / 3; tcount += p.ts.length / 3;
+    volumes += `  <volume firstid="${first}" lastid="${tcount - 1}">\n`
+      + `   <metadata type="volume" key="name" value="${p.name}"/>\n`
+      + `   <metadata type="volume" key="volume_type" value="ModelPart"/>\n`
+      + `   <metadata type="volume" key="matrix" value="${ident}"/>\n`
+      + `   <metadata type="volume" key="extruder" value="${p.extruder}"/>\n`
+      + `  </volume>\n`;
+  }
+  const name = ($('l1').value + ' ' + $('l2').value + ' ' + $('l3').value).trim() || 'label';
+  const model = `<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06">\n`
+    + ` <metadata name="slic3rpe:Version3mf">1</metadata>\n`
+    + ` <resources><object id="1" type="model"><mesh><vertices>${verts}</vertices><triangles>${tris}</triangles></mesh></object></resources>\n`
+    + ` <build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0" printable="1"/></build>\n</model>\n`;
+  const cfg = `<?xml version="1.0" encoding="UTF-8"?>\n<config>\n <object id="1" instances_count="1">\n`
+    + `  <metadata type="object" key="name" value="${name.replace(/[<>&"]/g, '')}"/>\n${volumes} </object>\n</config>\n`;
+
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>');
+  zip.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>');
+  zip.file('3D/3dmodel.model', model);
+  zip.file('Metadata/Slic3r_PE_model.config', cfg);
+  if (!toolMode) {
+    // legacy form (gcode="M600"): PrusaSlicer maps it to a colour change, no numeric type needed
+    const z = (LABEL.top + num('lh')).toFixed(2);
+    zip.file('Metadata/Prusa_Slicer_custom_gcode_per_print_z.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>\n<custom_gcodes_per_print_z>\n <code print_z="${z}" gcode="M600" extruder="1" color="${$('tcol').value}"/>\n <mode value="SingleExtruder"/>\n</custom_gcodes_per_print_z>\n`);
+  }
+  return zip.generateAsync({ type: 'blob', mimeType: 'model/3mf', compression: 'DEFLATE' });
+}
+
+async function export3mf() {
+  if (!textMesh || !modelXml) { $('dlmsg').textContent = 'Load the model first (step 1).'; return; }
+  $('dlmsg').textContent = 'Building 3MF…';
+  try {
+    const name = ($('l1').value + ' ' + $('l2').value + ' ' + $('l3').value).trim().replace(/[^\w.-]+/g, '_') || 'label';
+    let blob, file;
+    if ($('slicer').value === 'prusa') {
+      blob = await buildPrusa3mf(); file = name + '_prusa.3mf';
+    } else {
+      const id = Math.max(...[...modelXml.matchAll(/<object id="(\d+)"/g)].map(m => +m[1])) + 1;
+      let xml = modelXml.replace('</resources>', textObjectXml(id, textMesh.geometry) + '</resources>');
+      xml = xml.replace('</build>', `\t<item objectid="${id}" p:UUID="${uuid()}"/>\n\t</build>`);
+      const zip = await JSZip.loadAsync(zipBytes);
+      zip.file('3D/3dmodel.model', xml);
+      blob = await zip.generateAsync({ type: 'blob', mimeType: 'model/3mf', compression: 'DEFLATE' }); file = name + '.3mf';
+    }
+    saveBlob(blob, file);
+    $('dlmsg').textContent = `Saved ${file} (${(blob.size / 1e6).toFixed(1)} MB). Check your Downloads folder.`;
+  } catch (err) {
+    console.error(err);
+    $('dlmsg').textContent = 'Export failed: ' + err.message;
+  }
+}
+function syncExportUi() {
+  const prusa = $('slicer').value === 'prusa';
+  $('prusaopts').hidden = !prusa;
+  $('colorbox').hidden = $('method').value === 'tool';
+}
+$('slicer').onchange = $('method').onchange = syncExportUi;
+$('dl3mf').onclick = export3mf;
+
+// --- boot: font, then the built-in tab ---
+fetch('https://cdn.jsdelivr.net/npm/@fontsource/arimo/files/arimo-latin-700-normal.woff')
+  .then(r => r.arrayBuffer())
+  .then(buf => { font = opentype.parse(buf); })
+  .catch(() => { $('dlmsg').textContent = 'Could not load the font (network?)'; })
+  .then(buildBase);
+</script>
+</body>
+</html>

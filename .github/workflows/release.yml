@@ -1,0 +1,28 @@
+name: release
+
+# Create a release (GitHub UI or `gh release create vX.Y.Z --generate-notes`);
+# this job then attaches index.html and its checksum to it.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  assets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Build release assets
+        run: |
+          mkdir dist
+          cp index.html dist/index.html
+          (cd dist && sha256sum index.html > index.html.sha256)
+      - name: Attach assets to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/index.html dist/index.html.sha256 --clobber
