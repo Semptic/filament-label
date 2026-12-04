@@ -77,7 +77,7 @@ const view = $('view');
 const num = id => parseFloat($(id).value) || 0;
 
 // Text area on the label plate (mm): x 0..60, y 0..LABEL_H, top face at z = 3.2.
-const LABEL = { x0: 3, x1: 57, y0: 16, y1: 58, top: 3.2 };   // y0: above the thickness steps
+const LABEL = { x0: 3, x1: 57, y0: 17, y1: 58, top: 3.2 };   // y0: above the thickness steps and their groove
 const LABEL_H = 58.12;                             // label plate height: three lines and the step row; whole tab 60 x 82 mm
 let plateH = 88;                                   // plate height, from the built model (LABEL.y1 follows)
 
@@ -164,7 +164,8 @@ const OWN = {
   pocketClear: 0.4,   // gap between link and pocket (along x and at the pocket bottom)
   // Thickness steps below the text (like a filament sample card): a window through the label plate filled by a
   // staircase from the bottom face, so each step shows how the filament looks at that wall thickness.
-  steps: { t: [1.0, 0.8, 0.6, 0.4, 0.2], w: 7.2, h: 10, y: 4, overlap: 0.2 },
+  // The window has rounded corners and sits in a groove that frames it.
+  steps: { t: [1.0, 0.8, 0.6, 0.4, 0.2], w: 10.4, h: 10, y: 4, r: 2, groove: 1, grooveDepth: 0.6, overlap: 0.2 },
   rodInset: 1.8,      // hinge axis below the label plate's top edge / above the hook plate's bottom edge
 };
 
@@ -327,8 +328,12 @@ async function buildOwnBase(swatchH) {
   const zs = Array.from({ length: 13 }, (_, i) => o.thick * i / 12);
   const arcOff = z => Math.sqrt(Math.max(0, o.rodInset ** 2 - (z - zc) ** 2));
   const st = o.steps, sx0 = (o.w - st.w * st.t.length) / 2, sx1 = o.w - sx0;
-  const win = [[sx0, st.y], [sx0, st.y + st.h], [sx1, st.y + st.h], [sx1, st.y]];   // clockwise
-  sw.plate(zs.map(z => body.map(([x, y]) => [x, Math.min(y, yA + arcOff(z))])), zs, [win]);
+  const g = st.groove, win = roundedRectOutline(sx0, st.y, sx1, st.y + st.h, st.r);   // counter-clockwise
+  const groove = (e) => roundedRectOutline(sx0 - g - e, st.y - g - e, sx1 + g + e, st.y + st.h + g + e, st.r + g + e);
+  // plate with a through-hole the size of the groove's outside, then a frame below the groove around the window
+  sw.plate(zs.map(z => body.map(([x, y]) => [x, Math.min(y, yA + arcOff(z))])), zs, [groove(0).reverse()]);
+  const frame = groove(st.overlap);                                   // overlaps the plate so the parts fuse
+  sw.plate([frame, frame], [0, o.thick - st.grooveDepth], [win.slice().reverse()]);
   const stair = [[sx0 - st.overlap, 0], [sx1 + st.overlap, 0]];       // overlaps the window walls so the parts fuse
   for (let i = st.t.length - 1; i >= 0; i--) {
     const xa = sx0 + st.w * i, xb = xa + st.w;
