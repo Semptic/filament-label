@@ -14,7 +14,7 @@ The tab is generated in the page, nothing to download first:
    change, or two colours on a Prusa INDX / MMU3, and check the 3D preview.
 3. Click **Download 3MF**.
 
-The tab is 60 × 70 × 3.2 mm. It has a label plate, a hook plate with a slot for the box lid (4.6 mm
+The tab is 60 × 82 × 3.2 mm. It has a label plate, a hook plate with a slot for the box lid (4.6 mm
 entrance, then 3.8 mm at mid-thickness with chamfers to 8.2 mm on both faces),
 and a print-in-place double hinge between them (round 45° cones from the pocket walls of
 each plate, two solid links with a conical socket at each end). The 3MF is a PrusaSlicer project with one
