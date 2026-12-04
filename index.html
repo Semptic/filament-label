@@ -45,10 +45,7 @@
       </select>
     </label>
     <div id="manualopts" hidden>
-      <div class="row">
-        <label>Layer height (mm) <input type="number" id="lh" value="0.2" min="0.05" step="0.05"></label>
-        <label>Text colour <input type="color" id="tcol" value="#202020"></label>
-      </div>
+      <label>Layer height (mm) <input type="number" id="lh" value="0.2" min="0.05" step="0.05"></label>
       <div class="hint">The colour change (M600) is placed on the first layer above the label (3.2 mm + layer height); check it in the slicer's layer slider.</div>
     </div>
   </fieldset>
@@ -456,10 +453,11 @@ async function buildPrusa3mf(method) {
   zip.file('3D/3dmodel.model', model);
   zip.file('Metadata/Slic3r_PE_model.config', cfg);
   if (method === 'manual') {
-    // legacy form (gcode="M600"): PrusaSlicer maps it to a colour change, no numeric type needed
+    // legacy form (gcode="M600"): PrusaSlicer maps it to a colour change, no numeric type needed;
+    // the colour only tints the slicer preview, the printer just pauses for the filament swap
     const z = (LABEL.top + num('lh')).toFixed(2);
     zip.file('Metadata/Prusa_Slicer_custom_gcode_per_print_z.xml',
-      `<?xml version="1.0" encoding="UTF-8"?>\n<custom_gcodes_per_print_z>\n <code print_z="${z}" gcode="M600" extruder="1" color="${$('tcol').value}"/>\n <mode value="SingleExtruder"/>\n</custom_gcodes_per_print_z>\n`);
+      `<?xml version="1.0" encoding="UTF-8"?>\n<custom_gcodes_per_print_z>\n <code print_z="${z}" gcode="M600" extruder="1" color="#202020"/>\n <mode value="SingleExtruder"/>\n</custom_gcodes_per_print_z>\n`);
   }
   return zip.generateAsync({ type: 'blob', mimeType: 'model/3mf', compression: 'DEFLATE' });
 }
