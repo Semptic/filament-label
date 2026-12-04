@@ -151,19 +151,18 @@ const OWN = {
   // rounded end, tip at 44.1 mm in the middle and ~45.2 mm on the faces.
   slotEntry: 4.6, slotWaist: 3.8, slotChamfer: 2.2 / 1.6, rampFrom: 14.5, rampTo: 19.3, slotEnd: 44.1, slotEndLean: 0.55, slotFromTop: 7.5,
   hook: 23.58,
-  // Double hinge printed in place: each plate has two pockets at its edge with a short pin from each pocket wall;
-  // two solid links carry a blind hole at each end around both plates' pins, so each plate turns about its own
-  // pin axis (the tab can wrap over the lid edge).
-  // Rods and link cavities are hexagons with 45 degree faces, so they print without supports.
+  // Double hinge printed in place: each plate has two pockets at its edge, and a round 45 degree cone pointing
+  // out of each pocket wall along the plate's hinge axis. Two solid links sit in the pockets, with a conical socket
+  // at each end around both plates' cones, so each plate turns about its own axis (the tab can wrap over the lid
+  // edge). The 45 degree cones and sockets print without supports.
   links: [[12.15, 25.15], [34.85, 47.85]],   // link x ranges (13 mm wide)
-  rodW: 1.05, rodH: 0.9,  // rod half-width / half-height: 2.1 x 1.8 mm, like the original's rods
-  rodGap: 3.9,        // distance between the two rod axes
-  clear: 0.3,         // clearance between rod and link, normal to every face
-  linkWall: 0.5,      // link side wall, measured horizontally at mid-height
-  pocketClear: 0.4,   // clearance between link and pocket (along x and at the pocket bottom)
-  pinIn: 1.0,         // the rods are short pins from the pocket walls, reaching this far into the link ends
-  holeDepth: 1.35,    // blind hole in each link end; the rest of the link is solid
-  rodInset: 1.8,      // rod axis below the label plate's top edge / above the hook plate's bottom edge
+  rodGap: 3.9,        // distance between the two hinge axes
+  linkR: 1.7,         // link profile: circles of this radius around both axes, clipped to the plate faces
+  coneR: 1.5,         // cone radius at the pocket wall (cones are 45 degrees: radius drops 1 mm per mm)
+  coneTip: 0.2,       // cone tip radius (flat tip)
+  coneClear: 0.3,     // socket radius minus cone radius at the same x (0.21 mm normal to the 45 degree faces)
+  pocketClear: 0.4,   // gap between link and pocket (along x and at the pocket bottom)
+  rodInset: 1.8,      // hinge axis below the label plate's top edge / above the hook plate's bottom edge
 };
 
 function roundedRectShape(x0, y0, x1, y1, r) {
@@ -222,30 +221,37 @@ class MeshAcc {
       (area > 0) === up ? this.tri(idx[a], idx[b], idx[c]) : this.tri(idx[a], idx[c], idx[b]);
     }
   }
-  // Extrude loops given in (y, z) along x (outer loop counter-clockwise, hole clockwise).
-  prismX(outer, hole, x0, x1) {
-    const loops = hole ? [outer, hole] : [outer];
-    const a = [], b = [];
-    for (const loop of loops) {
-      const la = loop.map(([y, z]) => this.vert(x0, y, z)), lb = loop.map(([y, z]) => this.vert(x1, y, z)), n = loop.length;
-      for (let i = 0; i < n; i++) { const j = (i + 1) % n; this.tri(la[i], la[j], lb[j]); this.tri(la[i], lb[j], lb[i]); }
-      a.push(...la); b.push(...lb);
+  // Solid of revolution about the x axis line (y = yc, z = zc): prof = [[x, r], ...] with increasing x, flat ends.
+  revolveX(yc, zc, prof, n = 32) {
+    const loop = r => Array.from({ length: n }, (_, i) => [yc + r * Math.cos(2 * Math.PI * i / n), zc + r * Math.sin(2 * Math.PI * i / n)]);
+    const rings = prof.map(([x, r]) => loop(r).map(([y, z]) => this.vert(x, y, z)));
+    for (let k = 0; k < rings.length - 1; k++) for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n, a = rings[k], b = rings[k + 1];
+      this.tri(a[i], a[j], b[j]); this.tri(a[i], b[j], b[i]);
     }
-    this.cap(loops, a, false);    // x0 end faces -x
-    this.cap(loops, b, true);     // x1 end faces +x
+    this.cap([loop(prof[0][1])], rings[0], false);
+    this.cap([loop(prof[prof.length - 1][1])], rings[rings.length - 1], true);
   }
-  // Link: solid prism along x with a blind hole of depth d at each end (outer counter-clockwise, hole clockwise).
-  linkX(outer, hole, x0, x1, d) {
+  // Link: solid prism along x (outer profile counter-clockwise in y, z) with a conical blind socket around every
+  // axis at both ends. sock = [[depth, r], ...] from the end face inwards, ending at the socket bottom.
+  linkSockets(outer, axes, zc, x0, x1, sock, n = 32) {
+    const circ = (yc, r) => Array.from({ length: n }, (_, i) => [yc + r * Math.cos(-2 * Math.PI * i / n), zc + r * Math.sin(-2 * Math.PI * i / n)]);  // clockwise
     const ring = (loop, x) => loop.map(([y, z]) => this.vert(x, y, z));
-    const walls = (a, b) => { const n = a.length; for (let i = 0; i < n; i++) { const j = (i + 1) % n; this.tri(a[i], a[j], b[j]); this.tri(a[i], b[j], b[i]); } };
+    const walls = (a, b) => { const m = a.length; for (let i = 0; i < m; i++) { const j = (i + 1) % m; this.tri(a[i], a[j], b[j]); this.tri(a[i], b[j], b[i]); } };
     const o0 = ring(outer, x0), o1 = ring(outer, x1);
-    const h0 = ring(hole, x0), h0d = ring(hole, x0 + d), h1d = ring(hole, x1 - d), h1 = ring(hole, x1);
-    walls(o0, o1); walls(h0, h0d); walls(h1d, h1);
-    this.cap([outer, hole], [...o0, ...h0], false);              // end faces
-    this.cap([outer, hole], [...o1, ...h1], true);
-    const holeCcw = hole.slice().reverse();
-    this.cap([holeCcw], h0d.slice().reverse(), false);             // hole bottoms face back into the holes
-    this.cap([holeCcw], h1d.slice().reverse(), true);
+    walls(o0, o1);
+    const holes = axes.map(yc => circ(yc, sock[0][1]));
+    const face0 = [...o0], face1 = [...o1];
+    for (const yc of axes) {
+      const r0 = sock.map(([d, r]) => ring(circ(yc, r), x0 + d)), r1 = sock.map(([d, r]) => ring(circ(yc, r), x1 - d));
+      for (let k = 0; k < sock.length - 1; k++) { walls(r0[k], r0[k + 1]); walls(r1[k + 1], r1[k]); }
+      face0.push(...r0[0]); face1.push(...r1[0]);
+      const bottom = circ(yc, sock[sock.length - 1][1]).reverse();
+      this.cap([bottom], r0[sock.length - 1].slice().reverse(), false);   // socket bottoms face back into the sockets
+      this.cap([bottom], r1[sock.length - 1].slice().reverse(), true);
+    }
+    this.cap([outer, ...holes], face0, false);                         // end faces
+    this.cap([outer, ...holes], face1, true);
   }
   // Flat plate from one outline per level (z = zs[k]): walls between levels, caps top and bottom.
   plate(levels, zs) {
@@ -273,46 +279,44 @@ function roundedRectOutline(x0, y0, x1, y1, r) {
 
 async function buildOwnBase(swatchH) {
   const o = OWN, zc = o.thick / 2;
-  const yA = swatchH - o.rodInset, yB = yA + o.rodGap;                 // rod axes: label plate, hook plate
+  const yA = swatchH - o.rodInset, yB = yA + o.rodGap;                 // hinge axes: label plate, hook plate
   const yHook = yB - o.rodInset;                                       // bottom edge of the hook plate
-  // hexagon around rod axes y0..y1 (y0 = y1 for a single rod): half-width w at mid-height, half-height h, 45 degree faces
-  const hex = (y0, y1, w, h) => [[y0 - (w - h), zc - h], [y1 + (w - h), zc - h], [y1 + w, zc],
-                                 [y1 + (w - h), zc + h], [y0 - (w - h), zc + h], [y0 - w, zc]];
-  const cw = o.rodW + o.clear * Math.SQRT2, ch = o.rodH + o.clear;    // cavity: clearance normal to the 45 degree faces
-  const outR = cw + o.linkWall;
-  const linkOuter = hex(yA, yB, outR, zc), linkInner = hex(yA, yB, cw, ch).reverse();
-  const rod = y => hex(y, y, o.rodW, o.rodH);
-  const depth = outR + o.pocketClear + o.rodInset;                     // pocket depth from the plate edge
+  // link profile: circles of radius linkR around both axes (counter-clockwise), clipped to the plate faces
+  const half = (yc, a0) => arcPts(yc, zc, o.linkR, a0, a0 + Math.PI, 16).map(([y, z]) => [y, Math.min(o.thick, Math.max(0, z))]);
+  const linkOuter = [...half(yA, Math.PI / 2), ...half(yB, -Math.PI / 2)];
+  const coneLen = o.coneR - o.coneTip;                                 // 45 degrees
+  const coneIn = [[-0.3, o.coneR], [0, o.coneR], [coneLen, o.coneTip]];   // from a pocket wall at x = 0, 0.3 mm into the plate
+  const mouth = o.coneR - o.pocketClear + o.coneClear;                 // socket radius at the link's end face
+  const sock = [[0, mouth], [mouth - o.coneTip, o.coneTip]];           // 45 degree socket down to the cone tip radius
+  const cones = (m, yc, x0, x1) => {                                   // one cone from each wall of a pocket x0..x1
+    m.revolveX(yc, zc, coneIn.map(([x, r]) => [x0 + x, r]));
+    m.revolveX(yc, zc, coneIn.slice().reverse().map(([x, r]) => [x1 - x, r]));
+  };
+  const depth = o.linkR + o.pocketClear + o.rodInset;                  // pocket depth from the plate edge
   const pockets = o.links.map(([x0, x1]) => [x0 - o.pocketClear, x1 + o.pocketClear]);
 
-  // label plate with two pockets in its top edge, rods across them
+  // label plate with two pockets in its top edge, a cone from each pocket wall
   const sw = new MeshAcc();
   const r = o.rOut, rh = o.rHinge, S = swatchH, body = [];
   body.push(...arcPts(o.w - r, r, r, -Math.PI / 2, 0, 6), ...arcPts(o.w - rh, S - rh, rh, 0, Math.PI / 2, 6));
   for (const [x0, x1] of pockets.slice().reverse()) body.push([x1, S], [x1, S - depth], [x0, S - depth], [x0, S]);
   body.push(...arcPts(rh, S - rh, rh, Math.PI / 2, Math.PI, 6), ...arcPts(r, r, r, Math.PI, Math.PI * 1.5, 6));
-  // The facing edges of both plates are rounded as arcs around their own rod axis (radius rodInset), so a plate
-  // turning about its rod keeps its edge on that circle and never reaches the other plate.
+  // The facing edges of both plates are rounded as arcs around their own hinge axis (radius rodInset), so a plate
+  // turning about its axis keeps its edge on that circle and never reaches the other plate.
   const zs = Array.from({ length: 13 }, (_, i) => o.thick * i / 12);
   const arcOff = z => Math.sqrt(Math.max(0, o.rodInset ** 2 - (z - zc) ** 2));
   sw.plate(zs.map(z => body.map(([x, y]) => [x, Math.min(y, yA + arcOff(z))])), zs);
-  for (const [x0, x1] of pockets) {                                   // a short pin from each pocket wall
-    sw.prismX(rod(yA), null, x0, x0 + o.pocketClear + o.pinIn);
-    sw.prismX(rod(yA), null, x1 - o.pocketClear - o.pinIn, x1);
-  }
+  for (const [x0, x1] of pockets) cones(sw, yA, x0, x1);
 
-  // hook plate (slot on top), pockets in its bottom edge, rods across them
+  // hook plate (slot on top), pockets in its bottom edge, a cone from each pocket wall
   const hk = new MeshAcc();
   hk.plate(zs.map(z => hookOutline(0, yHook, o.w, yHook + o.hook, o, z, pockets.map(([x0, x1]) => [x0, x1, depth]))
     .map(([x, y]) => [x, Math.max(y, yB - arcOff(z))])), zs);
-  for (const [x0, x1] of pockets) {
-    hk.prismX(rod(yB), null, x0, x0 + o.pocketClear + o.pinIn);
-    hk.prismX(rod(yB), null, x1 - o.pocketClear - o.pinIn, x1);
-  }
+  for (const [x0, x1] of pockets) cones(hk, yB, x0, x1);
 
-  // the two links, printed in place around both rods
+  // the two solid links, printed in place around both plates' cones
   const ln = new MeshAcc();
-  for (const [x0, x1] of o.links) ln.linkX(linkOuter, linkInner, x0, x1, o.holeDepth);
+  for (const [x0, x1] of o.links) ln.linkSockets(linkOuter, [yA, yB], zc, x0, x1, sock);
 
   return pack3mf(sw.xml(1, 'Label_Swatch') + hk.xml(2, 'Slot_Hook') + ln.xml(3, 'Hinge_Links'), 3);
 }

@@ -16,8 +16,8 @@ The tab is generated in the page, nothing to download first:
 
 The tab is 60 × 70 × 3.2 mm. It has a label plate, a hook plate with a slot for the box lid (4.6 mm
 entrance, then 3.8 mm at mid-thickness with chamfers to 8.2 mm on both faces),
-and a print-in-place double hinge between them (short pins from the pocket walls of
-each plate, two solid links with a blind hole at each end). The 3MF is a PrusaSlicer project with one
+and a print-in-place double hinge between them (round 45° cones from the pocket walls of
+each plate, two solid links with a conical socket at each end). The 3MF is a PrusaSlicer project with one
 object whose parts are the label, hook, links and text, so the text can get its own filament
 or a colour change.
 Text is set in Arimo Bold; the color line is a bit smaller than the type, and the brand smaller still. The design is not yet test-printed.
