@@ -36,25 +36,20 @@
     <label>Text size % <input type="number" id="scale" value="100" min="50" max="130" step="5"></label>
   </div>
   <fieldset class="exp">
-    <legend>Export for</legend>
-    <label>Slicer
-      <select id="slicer">
-        <option value="generic">Generic 3MF (text = own object)</option>
-        <option value="prusa">PrusaSlicer (one object, two parts)</option>
+    <legend>Export (PrusaSlicer 3MF)</legend>
+    <label>Colours
+      <select id="method">
+        <option value="single">Single colour: label and text in one filament</option>
+        <option value="manual">Two colours, manual change (single extruder, e.g. Core One+)</option>
+        <option value="tool">Two colours, Prusa INDX / MMU3: text on extruder 2</option>
       </select>
     </label>
-    <div id="prusaopts" hidden>
-      <label>Colour method
-        <select id="method">
-          <option value="manual">Manual colour change (single extruder, e.g. Core One+)</option>
-          <option value="tool">Multi-tool (MMU3 / INDX): text on extruder 2</option>
-        </select>
-      </label>
+    <div id="manualopts" hidden>
       <div class="row">
         <label>Layer height (mm) <input type="number" id="lh" value="0.2" min="0.05" step="0.05"></label>
-        <label id="colorbox">Text colour <input type="color" id="tcol" value="#202020"></label>
+        <label>Text colour <input type="color" id="tcol" value="#202020"></label>
       </div>
-      <div class="hint">Untested in the slicer: open the file and check that the colour change or the extruder assignment shows up. The colour change is placed on the first layer above the label (3.2 mm + layer height).</div>
+      <div class="hint">The colour change (M600) is placed on the first layer above the label (3.2 mm + layer height); check it in the slicer's layer slider.</div>
     </div>
   </fieldset>
   <button type="button" id="dl3mf">Download 3MF</button>
@@ -119,9 +114,7 @@ resize();
 
 // --- state ---
 let font = null;
-let zipBytes = null;       // base 3mf bytes
 let modelObjs = null;     // parsed objects of the base model
-let modelXml = null;       // base 3D/3dmodel.model text
 let baseMesh = null, textMesh = null;
 
 // --- loading ---
@@ -330,9 +323,7 @@ async function buildOwnBase(swatchH) {
 
 async function useModel(buf) {
   const zip = await JSZip.loadAsync(buf);
-  zipBytes = buf;
-  modelXml = await zip.file('3D/3dmodel.model').async('string');
-  const objs = parseObjects(modelXml);
+  const objs = parseObjects(await zip.file('3D/3dmodel.model').async('string'));
   modelObjs = objs;
   if (objs.length < 1) throw new Error('Unexpected model (found ' + objs.length + ' objects)');
   // the text area ends 6.12 mm below the top of the label plate
@@ -419,18 +410,6 @@ function rebuildText() {
 }
 $('form').addEventListener('input', rebuildText);
 
-const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
-  : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
-
-// --- export: splice the text in as an extra object, keep the original XML untouched ---
-function textObjectXml(id, geo) {
-  const pos = geo.attributes.position, idx = geo.index.array;
-  let v = '', t = '';
-  for (let i = 0; i < pos.count; i++) v += `<vertex x="${pos.getX(i).toFixed(5)}" y="${pos.getY(i).toFixed(5)}" z="${pos.getZ(i).toFixed(5)}"/>`;
-  for (let i = 0; i < idx.length; i += 3) t += `<triangle v1="${idx[i]}" v2="${idx[i + 1]}" v3="${idx[i + 2]}"/>`;
-  return `<object id="${id}" name="Label_Text" type="model" p:UUID="${uuid()}"><mesh><vertices>${v}</vertices><triangles>${t}</triangles></mesh></object>\n\t`;
-}
-
 function saveBlob(blob, filename) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = filename;
@@ -440,9 +419,9 @@ function saveBlob(blob, filename) {
 
 // PrusaSlicer project-style 3MF: ONE object whose mesh holds all parts, with the parts (volumes)
 // described in Metadata/Slic3r_PE_model.config (firstid/lastid = triangle ranges), per-part extruder,
-// and optionally a colour change in Metadata/Prusa_Slicer_custom_gcode_per_print_z.xml.
-async function buildPrusa3mf() {
-  const method = $('method').value;
+// and for a manual colour change an M600 in Metadata/Prusa_Slicer_custom_gcode_per_print_z.xml.
+// method: single (everything on extruder 1), manual (colour change above the label), tool (text on extruder 2)
+async function buildPrusa3mf(method) {
   const toolMode = method === 'tool';
   const parts = modelObjs.map(o => ({ name: o.name, vs: o.vs, ts: o.ts, extruder: 1 }));
   const tpos = textMesh.geometry.attributes.position, tidx = textMesh.geometry.index.array;
@@ -476,7 +455,7 @@ async function buildPrusa3mf() {
   zip.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>');
   zip.file('3D/3dmodel.model', model);
   zip.file('Metadata/Slic3r_PE_model.config', cfg);
-  if (!toolMode) {
+  if (method === 'manual') {
     // legacy form (gcode="M600"): PrusaSlicer maps it to a colour change, no numeric type needed
     const z = (LABEL.top + num('lh')).toFixed(2);
     zip.file('Metadata/Prusa_Slicer_custom_gcode_per_print_z.xml',
@@ -486,21 +465,13 @@ async function buildPrusa3mf() {
 }
 
 async function export3mf() {
-  if (!textMesh || !modelXml) { $('dlmsg').textContent = 'Load the model first (step 1).'; return; }
+  if (!textMesh || !modelObjs) { $('dlmsg').textContent = 'The model is still loading.'; return; }
   $('dlmsg').textContent = 'Building 3MF…';
   try {
+    const method = $('method').value;
     const name = ($('l1').value + ' ' + $('l2').value + ' ' + $('l3').value).trim().replace(/[^\w.-]+/g, '_') || 'label';
-    let blob, file;
-    if ($('slicer').value === 'prusa') {
-      blob = await buildPrusa3mf(); file = name + '_prusa.3mf';
-    } else {
-      const id = Math.max(...[...modelXml.matchAll(/<object id="(\d+)"/g)].map(m => +m[1])) + 1;
-      let xml = modelXml.replace('</resources>', textObjectXml(id, textMesh.geometry) + '</resources>');
-      xml = xml.replace('</build>', `\t<item objectid="${id}" p:UUID="${uuid()}"/>\n\t</build>`);
-      const zip = await JSZip.loadAsync(zipBytes);
-      zip.file('3D/3dmodel.model', xml);
-      blob = await zip.generateAsync({ type: 'blob', mimeType: 'model/3mf', compression: 'DEFLATE' }); file = name + '.3mf';
-    }
+    const file = `${name}_${{ single: '1col', manual: '2col_m600', tool: '2col_indx' }[method]}.3mf`;
+    const blob = await buildPrusa3mf(method);
     saveBlob(blob, file);
     $('dlmsg').textContent = `Saved ${file} (${(blob.size / 1e6).toFixed(1)} MB). Check your Downloads folder.`;
   } catch (err) {
@@ -508,12 +479,8 @@ async function export3mf() {
     $('dlmsg').textContent = 'Export failed: ' + err.message;
   }
 }
-function syncExportUi() {
-  const prusa = $('slicer').value === 'prusa';
-  $('prusaopts').hidden = !prusa;
-  $('colorbox').hidden = $('method').value === 'tool';
-}
-$('slicer').onchange = $('method').onchange = syncExportUi;
+const syncExportUi = () => { $('manualopts').hidden = $('method').value !== 'manual'; };
+$('method').onchange = syncExportUi; syncExportUi();
 $('dl3mf').onclick = export3mf;
 
 // --- boot: font, then the built-in tab ---
