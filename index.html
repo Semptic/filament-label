@@ -531,7 +531,17 @@ async function export3mf() {
   }
 }
 const syncExportUi = () => { $('manualopts').hidden = $('method').value !== 'manual'; };
-$('method').onchange = syncExportUi; syncExportUi();
+// remember the colour choice in this browser; storage can be blocked, then the page just starts with the default
+const METHOD_KEY = 'filament-label.method';
+try {
+  const saved = localStorage.getItem(METHOD_KEY);
+  if ([...$('method').options].some(o => o.value === saved)) $('method').value = saved;
+} catch {}
+$('method').onchange = () => {
+  syncExportUi();
+  try { localStorage.setItem(METHOD_KEY, $('method').value); } catch {}
+};
+syncExportUi();
 $('dl3mf').onclick = export3mf;
 
 // --- boot: font, then the built-in tab ---

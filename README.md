@@ -26,7 +26,8 @@ Text is set in Arimo Bold; the color line is a bit smaller than the type, and th
 
 ## Privacy
 
-Everything runs client-side. Your text stays in the browser. The
+Everything runs client-side. Your text stays in the browser, and the
+colour choice is remembered in its local storage. The
 page only fetches its libraries (three.js, JSZip, opentype.js) and the Arimo
 font from public CDNs.
 
