@@ -454,8 +454,15 @@ function saveBlob(blob, filename) {
 
 // Per-object print settings stored in the 3MF; PrusaSlicer applies them on top of the chosen print profile.
 const PRINT_SETTINGS = [['fill_density', '15%'], ['fill_pattern', 'gyroid']];
-// Per-part settings that override the object's: the hinge links get denser infill for strength.
-const PART_SETTINGS = { Hinge_Links: [['fill_density', '30%'], ['fill_pattern', 'grid']] };
+// Per-part settings that override the object's: the hinge links get denser infill for strength, and the fine
+// letters are printed slowly (mm/s) so they come out clean.
+const PART_SETTINGS = {
+  Hinge_Links: [['fill_density', '30%'], ['fill_pattern', 'grid']],
+  Label_Text: [
+    ['external_perimeter_speed', '30'], ['small_perimeter_speed', '30'], ['perimeter_speed', '40'], ['gap_fill_speed', '40'],
+    ['infill_speed', '40'], ['solid_infill_speed', '40'], ['top_solid_infill_speed', '40'],
+  ],
+};
 
 // PrusaSlicer project-style 3MF: ONE object whose mesh holds all parts, with the parts (volumes)
 // described in Metadata/Slic3r_PE_model.config (firstid/lastid = triangle ranges), per-part extruder,
