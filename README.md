@@ -13,6 +13,8 @@ The tab is generated in the page, nothing to download first:
 2. Adjust text height and size, pick single colour, two colours with a manual
    change, or two colours on a Prusa INDX / MMU3, and check the 3D preview.
 3. Click **Download 3MF**.
+4. Open it in PrusaSlicer as a project (**File → Open Project**, or “Open as project” in the dialog).
+   Importing only the 3D models drops the manual colour change.
 
 The tab is 60 × 82 × 3.2 mm. It has a label plate, a hook plate with a slot for the box lid (4.6 mm
 entrance, then 3.8 mm at mid-thickness with chamfers to 8.2 mm on both faces),

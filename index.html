@@ -46,6 +46,7 @@
     </label>
     <div id="manualopts" hidden>
       <div class="hint">The colour change (M600) is placed on the first layer of the text, whatever layer height you slice with; you can see it on the slicer's layer slider.</div>
+      <div class="hint">Open the file with File → Open Project, or pick “Open as project” when PrusaSlicer asks. Importing only the 3D models drops the colour change.</div>
     </div>
   </fieldset>
   <button type="button" id="dl3mf">Download 3MF</button>
@@ -485,6 +486,10 @@ async function buildPrusa3mf(method) {
   const name = ($('l1').value + ' ' + $('l2').value + ' ' + $('l3').value).trim() || 'label';
   const model = `<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06">\n`
     + ` <metadata name="slic3rpe:Version3mf">1</metadata>\n`
+    // PrusaSlicer reads colour changes only when it opens the file as a project, which it offers only for a 3MF
+    // naming it as the Application (on its own line, within the first 1 KB); otherwise it imports geometry only.
+    // 2.9.0: a version newer than the installed one would trigger a warning.
+    + (method === 'manual' ? ` <metadata name="Application">PrusaSlicer-2.9.0</metadata>\n` : '')
     + ` <resources><object id="1" type="model"><mesh><vertices>${verts}</vertices><triangles>${tris}</triangles></mesh></object></resources>\n`
     + ` <build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0" printable="1"/></build>\n</model>\n`;
   const cfg = `<?xml version="1.0" encoding="UTF-8"?>\n<config>\n <object id="1" instances_count="1">\n`
